@@ -1,0 +1,115 @@
+rules_version = '2';
+
+// 학교 중고장터 Firestore 보안 규칙
+// - 누구나(익명 로그인) 물건과 제안을 볼 수 있음
+// - 물건 수정·삭제·제안 답변은 판매자(올린 브라우저, 또는 관리 비밀번호로 확인한 브라우저)만 가능
+// - 비밀번호 해시(secrets)는 아무도 읽을 수 없음
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    function me() { return request.auth.uid; }
+    function isOwner(itemId) {
+      return signedIn() && exists(/databases/$(database)/documents/owners/$(itemId + '_' + me()));
+    }
+    function str(v, lo, hi) { return v is string && v.size() >= lo && v.size() <= hi; }
+    function price(v) { return v is int && v >= 0 && v <= 100000000; }
+    function changed() { return request.resource.data.diff(resource.data).affectedKeys(); }
+
+    // ---------- 물건 ----------
+    match /items/{itemId} {
+      allow read: if true;
+
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['title', 'description', 'category', 'price', 'sellerName',
+             'thumb', 'photoCount', 'status', 'offerCount', 'createdAt', 'sellerUid'])
+        && str(request.resource.data.title, 1, 80)
+        && str(request.resource.data.description, 0, 2000)
+        && str(request.resource.data.category, 1, 20)
+        && price(request.resource.data.price)
+        && str(request.resource.data.sellerName, 1, 30)
+        && str(request.resource.data.thumb, 0, 150000)
+        && request.resource.data.photoCount is int
+        && request.resource.data.photoCount >= 0 && request.resource.data.photoCount <= 5
+        && request.resource.data.status == '판매중'
+        && request.resource.data.offerCount == 0
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.sellerUid == me()
+        && existsAfter(/databases/$(database)/documents/secrets/$(itemId));
+
+      allow update: if
+        // 판매자: 상태·가격 변경
+        (isOwner(itemId)
+          && changed().hasOnly(['status', 'price'])
+          && request.resource.data.status in ['판매중', '예약중', '판매완료']
+          && price(request.resource.data.price))
+        // 누구나: 찜할 때 찜 수 +1
+        || (signedIn()
+          && changed().hasOnly(['offerCount'])
+          && request.resource.data.offerCount == resource.data.offerCount + 1);
+
+      allow delete: if isOwner(itemId);
+
+      // 사진 (물건 등록할 때 한 번에만 올릴 수 있음)
+      match /photos/{photoId} {
+        allow read: if true;
+        allow create: if signedIn()
+          && !exists(/databases/$(database)/documents/items/$(itemId))
+          && getAfter(/databases/$(database)/documents/items/$(itemId)).data.sellerUid == me()
+          && request.resource.data.keys().hasOnly(['data', 'order'])
+          && str(request.resource.data.data, 1, 1000000)
+          && request.resource.data.order is int;
+        allow delete: if isOwner(itemId);
+      }
+
+      // 찜 + 가격 제안
+      match /offers/{offerId} {
+        allow read: if true;
+        allow create: if signedIn()
+          && request.resource.data.keys().hasOnly(['buyerName', 'price', 'message', 'status',
+               'sellerReply', 'counterPrice', 'createdAt', 'buyerUid'])
+          && str(request.resource.data.buyerName, 1, 30)
+          && price(request.resource.data.price)
+          && str(request.resource.data.message, 0, 500)
+          && request.resource.data.status == '대기'
+          && request.resource.data.sellerReply == ''
+          && request.resource.data.counterPrice == null
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.buyerUid == me()
+          && get(/databases/$(database)/documents/items/$(itemId)).data.status != '판매완료';
+        allow update: if isOwner(itemId)
+          && changed().hasOnly(['status', 'sellerReply', 'counterPrice'])
+          && request.resource.data.status in ['대기', '수락', '거절', '역제안']
+          && str(request.resource.data.sellerReply, 0, 500)
+          && (request.resource.data.counterPrice == null || price(request.resource.data.counterPrice));
+        allow delete: if isOwner(itemId);
+      }
+    }
+
+    // ---------- 관리 비밀번호 해시 (읽기 불가) ----------
+    match /secrets/{itemId} {
+      allow read, update: if false;
+      allow create: if signedIn()
+        && !exists(/databases/$(database)/documents/items/$(itemId))
+        && getAfter(/databases/$(database)/documents/items/$(itemId)).data.sellerUid == me()
+        && request.resource.data.keys().hasOnly(['pinHash'])
+        && str(request.resource.data.pinHash, 64, 64);
+      allow delete: if isOwner(itemId);
+    }
+
+    // ---------- 판매자로 확인된 브라우저 ----------
+    // 문서 ID = 물건ID_로그인ID. 비밀번호 해시가 맞아야만 만들 수 있음
+    match /owners/{ownerId} {
+      allow get: if signedIn() && ownerId.split('_')[1] == me();
+      allow create: if signedIn()
+        && ownerId == request.resource.data.itemId + '_' + me()
+        && request.resource.data.keys().hasOnly(['itemId', 'uid', 'pinHash'])
+        && request.resource.data.uid == me()
+        && request.resource.data.pinHash ==
+             getAfter(/databases/$(database)/documents/secrets/$(request.resource.data.itemId)).data.pinHash;
+      allow delete: if signedIn() && ownerId.split('_')[1] == me();
+      allow list, update: if false;
+    }
+  }
+}
