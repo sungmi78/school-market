@@ -75,7 +75,7 @@ firebase init hosting:github
 ```
 GitHub 저장소 이름을 묻는 질문에 답하면 GitHub Actions 설정이 만들어집니다.
 
-> Vercel로 배포해도 됩니다. Import할 때 **Output Directory**를 `public`으로 지정하세요.
+> Vercel로 배포해도 됩니다. `vercel.json`에 설정이 들어 있어서 Import 후 Deploy만 누르면 됩니다.
 > 이 경우에도 보안 규칙은 1-4단계처럼 Firebase 콘솔에 붙여넣어야 합니다.
 
 ---

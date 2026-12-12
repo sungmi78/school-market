@@ -12,7 +12,34 @@ if (DEMO) document.getElementById('demo-banner').hidden = false;
 //   item  : { id, title, description, category, price, seller_name, status, offer_count, created_at, photos[] }
 //   offer : { id, buyer_name, price, message, status, seller_reply, counter_price, created_at }
 // ============================================================
-const api = DEMO ? demoApi() : await firebaseApi();
+let api, initError = null;
+try { api = DEMO ? demoApi() : await firebaseApi(); }
+catch (e) { initError = e; console.error('Firebase 연결 실패', e); }
+
+// 연결 실패 이유를 화면에 알아듣기 쉽게 보여줌
+function setupHelp(e) {
+  const code = e?.code || '';
+  const msg = String(e?.message || e);
+  if (code === 'auth/admin-restricted-operation' || code === 'auth/operation-not-allowed')
+    return ['익명 로그인이 꺼져 있어요', 'Firebase 콘솔 → 빌드 → Authentication → 로그인 방법 → <b>익명</b>을 "사용 설정"으로 켜고 저장한 뒤, 이 페이지를 새로고침해 주세요.'];
+  if (code === 'auth/configuration-not-found')
+    return ['Authentication이 아직 시작되지 않았어요', 'Firebase 콘솔 → 빌드 → <b>Authentication</b> → "시작하기"를 누르고, 로그인 방법에서 <b>익명</b>을 켜 주세요.'];
+  if (code.startsWith('auth/api-key') || code === 'auth/invalid-api-key')
+    return ['Firebase 설정값이 맞지 않아요', '<code>public/config.js</code>의 apiKey 등을 Firebase 콘솔의 값과 비교해 주세요.'];
+  if (code === 'permission-denied' || msg.includes('권한이 없어요'))
+    return ['데이터베이스 보안 규칙이 아직 적용되지 않았어요', 'Firebase 콘솔 → Firestore Database → <b>규칙</b> 탭에 <code>firestore.rules</code> 내용을 붙여넣고 "게시"를 눌러 주세요.'];
+  if (msg.includes('Failed to fetch') || msg.includes('dynamically imported module') || code === 'auth/network-request-failed')
+    return ['Firebase에 연결하지 못했어요', '인터넷 연결을 확인해 주세요. 학교 네트워크에서 Google 서비스가 막혀 있을 수도 있어요.'];
+  return ['사이트를 시작하지 못했어요', '아래 오류 내용을 캡처해서 알려 주세요.'];
+}
+function showSetupError(e) {
+  const [title, how] = setupHelp(e);
+  $app.innerHTML = `<div class="panel form-narrow" style="text-align:center">
+    <div style="font-size:44px">🔧</div><h1 style="margin-top:6px">${title}</h1>
+    <p style="color:var(--muted)">${how}</p>
+    <p style="font-size:12px;color:var(--muted);word-break:break-all;margin-top:18px">${esc(e?.code ? e.code + ' — ' : '')}${esc(e?.message || e)}</p>
+    <button class="btn" onclick="location.reload()">새로고침</button></div>`;
+}
 
 async function sha256(text) {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
@@ -248,6 +275,7 @@ const state = { q: '', cat: '전체', onlyOpen: false };
 async function route() {
   const hash = location.hash || '#/';
   window.scrollTo(0, 0);
+  if (initError) return showSetupError(initError);
   try {
     if (hash === '#/new') return renderNew();
     const m = hash.match(/^#\/item\/([\w-]+)/);
@@ -255,7 +283,7 @@ async function route() {
     return await renderList();
   } catch (e) {
     fail(e);
-    $app.innerHTML = `<div class="empty"><div class="big">😢</div>불러오지 못했어요.<br>${esc(e.message)}</div>`;
+    showSetupError(e);
   }
 }
 window.addEventListener('hashchange', route);
